@@ -36,7 +36,7 @@ import {
   TOKEN_REQUIRED_MESSAGE,
   tokenRequiredToolResult,
 } from "./metadata.js";
-import { safeErrorMessage } from "./redact.js";
+import { safeErrorMessage, sanitizeText } from "./redact.js";
 
 const UPSTREAM_CLIENT_INFO: Implementation = {
   name: "seech-mcp",
@@ -56,10 +56,14 @@ interface RemoteConnection {
 export class ProxyError extends Error {
   override readonly name = "ProxyError";
   readonly code: number;
+  readonly data?: unknown;
 
-  constructor(code: number, message: string) {
+  constructor(code: number, message: string, data?: unknown) {
     super(message);
     this.code = code;
+    if (data !== undefined) {
+      this.data = data;
+    }
   }
 }
 
@@ -83,6 +87,28 @@ function stripMcpErrorPrefix(message: string, code: number): string {
 }
 
 /**
+ * Keeps structured JSON-RPC error data while scrubbing the token from every
+ * serialized key and value. Non-JSON data is dropped instead of risking a leak.
+ */
+function sanitizeErrorData(data: unknown, token: string | undefined): unknown {
+  if (data === undefined) {
+    return undefined;
+  }
+  if (!token) {
+    return data;
+  }
+  try {
+    const serialized = JSON.stringify(data);
+    if (serialized === undefined) {
+      return undefined;
+    }
+    return JSON.parse(sanitizeText(serialized, token)) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Converts every upstream failure into a client-visible JSON-RPC error whose
  * message is explicit, bounded and scrubbed of the bearer token.
  */
@@ -101,6 +127,7 @@ export function mapUpstreamError(error: unknown, config: ProxyConfig): ProxyErro
     return new ProxyError(
       error.code,
       safeErrorMessage(new Error(rawMessage), token) || "Seech MCP request failed.",
+      sanitizeErrorData(error.data, token),
     );
   }
 

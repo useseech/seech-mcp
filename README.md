@@ -73,7 +73,7 @@ docker run --rm -i -e SEECH_MCP_TOKEN seech-mcp
 
 ### With `SEECH_MCP_TOKEN`
 
-The bridge performs the upstream MCP `initialize` handshake over Streamable HTTP, sends `Authorization: Bearer <token>`, and exposes the upstream server info, instructions, capabilities, tools, tool results, resources, resource templates, and resource contents unchanged. Remote JSON-RPC errors are returned with their error code and a scrubbed message.
+The bridge performs the upstream MCP `initialize` handshake over Streamable HTTP, sends `Authorization: Bearer <token>`, and exposes the upstream server info, instructions, capabilities, tools, tool results, resources, resource templates, and resource contents unchanged. Remote JSON-RPC errors are returned with their error code, scrubbed message, and scrubbed JSON error data.
 
 ### Without `SEECH_MCP_TOKEN` (discovery-only mode)
 

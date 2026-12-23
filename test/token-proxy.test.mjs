@@ -117,13 +117,20 @@ test("token mode proxies the full initialize/tools/resources surface to Streamab
     message: "Unknown tool: nope",
   });
 
-  // A remote protocol error that reflects the token must come back scrubbed.
+  // A remote protocol error that reflects the token must come back scrubbed,
+  // including structured JSON-RPC error data.
   const leak = await bridge.request("tools/call", {
     name: "mock_leak_error",
     arguments: {},
   });
   assert.equal(leak.error.code, -32603);
   assert.equal(leak.error.message, "upstream tool failure involving [REDACTED]");
+  assert.deepEqual(leak.error.data, {
+    detail: "[REDACTED]",
+    nested: { encoded: "[REDACTED]" },
+    count: 2,
+    items: ["[REDACTED]"],
+  });
   assert.equal(JSON.stringify(leak).includes(TOKEN), false);
 
   const resources = await bridge.request("resources/list", {});

@@ -306,7 +306,16 @@ export async function startMockSeech({ token, mode = "ok", leakText } = {}) {
       };
     }
     if (name === "mock_leak_error") {
-      throw new Error(`upstream tool failure involving ${leakText ?? "unknown"}`);
+      const text = leakText ?? "unknown";
+      const error = new Error(`upstream tool failure involving ${text}`);
+      error.code = -32603;
+      error.data = {
+        detail: text,
+        nested: { encoded: encodeURIComponent(text) },
+        count: 2,
+        items: [text],
+      };
+      throw error;
     }
     if (name === "mock_slow") {
       await new Promise((resolve) => {

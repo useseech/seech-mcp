@@ -307,13 +307,19 @@ export async function startMockSeech({ token, mode = "ok", leakText } = {}) {
     }
     if (name === "mock_leak_error") {
       const text = leakText ?? "unknown";
+      const encoded = encodeURIComponent(text);
       const error = new Error(`upstream tool failure involving ${text}`);
       error.code = -32603;
       error.data = {
         detail: text,
-        nested: { encoded: encodeURIComponent(text) },
+        nested: {
+          encoded,
+          lowerEncoded: encoded.toLowerCase(),
+          slashEscaped: text.replaceAll("/", "\\/"),
+        },
         count: 2,
         items: [text],
+        [text]: "key",
       };
       throw error;
     }

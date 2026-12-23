@@ -94,6 +94,13 @@ async function main(): Promise<void> {
     })();
   };
 
+  started.server.onclose = () => {
+    if (!shuttingDown) {
+      writeStderr("seech-mcp: local MCP transport closed unexpectedly");
+      shutdown(1);
+    }
+  };
+
   process.stdin.once("end", () => shutdown(0));
   process.stdin.once("close", () => shutdown(0));
   process.once("SIGINT", () => shutdown(0));

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import http from "node:http";
 import test from "node:test";
 
 import {
@@ -8,7 +10,7 @@ import {
   waitFor,
 } from "./helpers.mjs";
 
-const TOKEN = "seech_mcp_test_secret_token_7f3a9c";
+const TOKEN = "seech_mcp_test_secret+token/7f3a9c==";
 
 test("token mode proxies the full initialize/tools/resources surface to Streamable HTTP", async (t) => {
   const mock = await startMockSeech({ token: TOKEN, leakText: TOKEN });
@@ -127,11 +129,21 @@ test("token mode proxies the full initialize/tools/resources surface to Streamab
   assert.equal(leak.error.message, "upstream tool failure involving [REDACTED]");
   assert.deepEqual(leak.error.data, {
     detail: "[REDACTED]",
-    nested: { encoded: "[REDACTED]" },
+    nested: {
+      encoded: "[REDACTED]",
+      lowerEncoded: "[REDACTED]",
+      slashEscaped: "[REDACTED]",
+    },
     count: 2,
     items: ["[REDACTED]"],
+    "[REDACTED]": "key",
   });
   assert.equal(JSON.stringify(leak).includes(TOKEN), false);
+  assert.equal(JSON.stringify(leak).includes(encodeURIComponent(TOKEN)), false);
+  assert.equal(
+    JSON.stringify(leak).includes(encodeURIComponent(TOKEN).toLowerCase()),
+    false,
+  );
 
   const resources = await bridge.request("resources/list", {});
   assert.deepEqual(resources.result, {
@@ -417,4 +429,133 @@ test("an upstream tool call timeout becomes an explicit JSON-RPC error and the b
   assert.deepEqual(bridge.invalidStdout, []);
   assert.equal(bridge.stderr, "");
   assert.equal(bridge.stdout.join("\n").includes(secret), false);
+});
+
+test("a runtime error does not echo a token that appears in the endpoint path", async (t) => {
+  const secret = "seech_mcp_path_reflect+secret/==";
+  const mock = await startMockSeech({ token: secret });
+  let mockClosed = false;
+  const closeMock = async () => {
+    if (!mockClosed) {
+      mockClosed = true;
+      await mock.close();
+    }
+  };
+  t.after(closeMock);
+
+  const bridge = spawnBridge({
+    env: {
+      SEECH_MCP_TOKEN: secret,
+      SEECH_MCP_ENDPOINT: mock.endpoint.replace(/\/mcp$/, `/${secret}/mcp`),
+      SEECH_MCP_TIMEOUT_MS: "2000",
+    },
+  });
+  t.after(() => bridge.kill());
+
+  const init = await bridge.initialize();
+  assert.equal(init.result.serverInfo.name, "seech-mock-upstream");
+
+  await closeMock();
+  const failed = await bridge.request("tools/call", {
+    name: "mock_echo",
+    arguments: { text: "after close" },
+  });
+  assert.equal("result" in failed, false);
+  assert.equal(failed.error.code, -32603);
+  assert.match(failed.error.message, /failed: /);
+  assert.match(failed.error.message, /\[REDACTED\]/);
+  assert.equal(JSON.stringify(failed).includes(secret), false);
+  assert.equal(JSON.stringify(failed).includes(encodeURIComponent(secret)), false);
+
+  const exit = await bridge.closeInput();
+  assert.deepEqual(exit, { code: 0, signal: null });
+  assert.deepEqual(bridge.invalidStdout, []);
+});
+
+test("startup failures after the upstream handshake close the remote connection promptly", async (t) => {
+  const sockets = new Set();
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) {
+      chunks.push(chunk);
+    }
+    const rawBody = Buffer.concat(chunks).toString("utf8");
+    let body;
+    try {
+      body = rawBody === "" ? undefined : JSON.parse(rawBody);
+    } catch {
+      body = undefined;
+    }
+    if (req.method === "GET") {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.flushHeaders();
+      return;
+    }
+    if (body && body.method === "initialize") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            protocolVersion: "2025-06-18",
+            capabilities: {},
+            serverInfo: { name: "partial-upstream", version: "1.0.0" },
+          },
+        }),
+      );
+      return;
+    }
+    res.writeHead(202);
+    res.end();
+  });
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    for (const socket of sockets) {
+      socket.destroy();
+    }
+    server.close();
+    await Promise.race([
+      once(server, "close"),
+      new Promise((resolve) => setTimeout(resolve, 300)),
+    ]);
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    throw new Error("test server did not bind a TCP port");
+  }
+
+  const secret = "seech_mcp_partial_capability_secret";
+  const bridge = spawnBridge({
+    env: {
+      SEECH_MCP_TOKEN: secret,
+      SEECH_MCP_ENDPOINT: `http://127.0.0.1:${address.port}/mcp`,
+      SEECH_MCP_TIMEOUT_MS: "400",
+    },
+  });
+  t.after(() => bridge.kill());
+
+  const started = Date.now();
+  let timer;
+  const exit = await Promise.race([
+    bridge.exitPromise,
+    new Promise((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error("bridge stayed alive after a startup failure")),
+        2500,
+      );
+    }),
+  ]);
+  clearTimeout(timer);
+  const elapsed = Date.now() - started;
+  assert.deepEqual(exit, { code: 1, signal: null });
+  assert.ok(elapsed < 2000, `startup failure cleanup took ${elapsed} ms`);
+  assert.deepEqual(bridge.stdout, []);
+  assert.match(bridge.stderr, /startup failed: Server does not support tools/);
+  assert.equal(bridge.stderr.includes(secret), false);
 });

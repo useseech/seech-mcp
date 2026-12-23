@@ -168,9 +168,10 @@ export function mapUpstreamError(error: unknown, config: ProxyConfig): ProxyErro
     );
   }
 
+  const endpoint = sanitizeText(endpointLabel(config.endpoint), token);
   return new ProxyError(
     ErrorCode.InternalError,
-    `Seech MCP request to ${endpointLabel(config.endpoint)} failed: ${safeErrorMessage(error, token)}`,
+    `Seech MCP request to ${endpoint} failed: ${safeErrorMessage(error, token)}`,
   );
 }
 
@@ -317,40 +318,63 @@ export async function startStdioProxy(
   options: StartProxyOptions = {},
 ): Promise<StartedProxy> {
   const remote = config.token ? await connectRemote(config) : undefined;
-  const server = buildServer(config, remote);
+  let server: Server | undefined;
 
-  if (remote) {
-    registerProxyHandlers(server, remote.client, config);
-  } else {
-    registerStaticHandlers(server);
-  }
+  try {
+    server = buildServer(config, remote);
 
-  server.onerror = (error) => {
-    options.onProtocolError?.(error);
-  };
-
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
-
-  let closed = false;
-  const close = async (): Promise<void> => {
-    if (closed) {
-      return;
+    if (remote) {
+      registerProxyHandlers(server, remote.client, config);
+    } else {
+      registerStaticHandlers(server);
     }
-    closed = true;
-    try {
-      await server.close();
-    } catch {
-      // Shutdown continues even if the local transport is already closed.
+
+    server.onerror = (error) => {
+      options.onProtocolError?.(error);
+    };
+
+    const transport = new StdioServerTransport();
+    await server.connect(transport);
+
+    const activeServer = server;
+    let closed = false;
+    const close = async (): Promise<void> => {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      try {
+        await activeServer.close();
+      } catch {
+        // Shutdown continues even if the local transport is already closed.
+      }
+      if (remote) {
+        try {
+          await remote.client.close();
+        } catch {
+          // Shutdown continues even if the remote transport is already closed.
+        }
+      }
+    };
+
+    return { server: activeServer, transport, config, close };
+  } catch (error) {
+    // A startup failure after the upstream handshake must not leave the remote
+    // session (for example its background SSE stream) keeping the process alive.
+    if (server) {
+      try {
+        await server.close();
+      } catch {
+        // The original startup failure is the useful diagnostic.
+      }
     }
     if (remote) {
       try {
         await remote.client.close();
       } catch {
-        // Shutdown continues even if the remote transport is already closed.
+        // The original startup failure is the useful diagnostic.
       }
     }
-  };
-
-  return { server, transport, config, close };
+    throw error;
+  }
 }

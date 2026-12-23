@@ -128,3 +128,41 @@ test(
     assert.equal(bridge.stderr, "");
   },
 );
+
+test("token redaction covers encoded reflections and error text is capped at MAX_ERROR_LENGTH", async () => {
+  const { MAX_ERROR_LENGTH, safeErrorMessage, sanitizeText } = await import(
+    "../dist/redact.js"
+  );
+  const token = "Aa+bb/cc~==";
+  const encoded = encodeURIComponent(token);
+  const slashEscaped = token.replaceAll("/", "\\/");
+  const variants = [
+    ...new Set([
+      token,
+      token.toLowerCase(),
+      encoded,
+      encoded.toLowerCase(),
+      slashEscaped,
+      token.replaceAll("/", "\\\\/"),
+      encoded.replaceAll("~", "%7E"),
+      encodeURIComponent(encoded),
+    ]),
+  ];
+  const text = variants.map((variant) => `[${variant}]`).join(" | ");
+  const safe = sanitizeText(text, token);
+  for (const variant of variants) {
+    assert.equal(
+      safe.toLowerCase().includes(variant.toLowerCase()),
+      false,
+      `unredacted variant: ${variant}`,
+    );
+  }
+  assert.equal(safe.split("[REDACTED]").length - 1, variants.length);
+
+  const bounded = safeErrorMessage(new Error("x".repeat(MAX_ERROR_LENGTH + 500)), token);
+  assert.equal(bounded.length, MAX_ERROR_LENGTH);
+  assert.match(bounded, /\.\.\. \[truncated\]$/);
+
+  // An invalid token can still reach stderr redaction before config validation.
+  assert.equal(sanitizeText("bad \uD800 token", "\uD800"), "bad [REDACTED] token");
+});

@@ -1,0 +1,12 @@
+  src/
+test/
+scripts/
+.github/
+tsconfig.json
+Dockerfile
+.dockerignore
+.gitignore
+.npmignore
+*.log
+.env
+.env.*

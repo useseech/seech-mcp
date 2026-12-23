@@ -1,0 +1,9 @@
+.git
+.github
+node_modules
+dist
+test
+*.log
+.env
+.env.*
+.gotmp-*

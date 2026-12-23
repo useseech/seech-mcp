@@ -1,0 +1,53 @@
+{
+  "name": "seech-mcp",
+  "version": "1.0.0",
+  "description": "Minimal stdio-to-Streamable HTTP bridge for the Seech MCP server. Starts without a token so catalog inspectors can read its tools and resources.",
+  "license": "Apache-2.0",
+  "author": "Seech",
+  "type": "module",
+  "bin": {
+    "seech-mcp": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "glama.json"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/cli.js",
+    "test": "npm run build && node --test test/cli.test.mjs test/static-mode.test.mjs test/token-proxy.test.mjs",
+    "prepack": "npm run build"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "seech",
+    "stdio",
+    "streamable-http",
+    "proxy"
+  ],
+  "homepage": "https://useseech.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/useseech/seech-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/useseech/seech-mcp/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.0"
+  }
+}

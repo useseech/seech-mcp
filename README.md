@@ -62,9 +62,11 @@ The container runs as the non-root `node` user, uses no writable paths, and answ
 ### Command line
 
 ```bash
-SEECH_MCP_TOKEN="your-read-only-token" npx -y seech-mcp
+export SEECH_MCP_TOKEN="your-read-only-token"
+npx -y seech-mcp
+
 docker build -t seech-mcp .
-docker run --rm -i -e SEECH_MCP_TOKEN="your-read-only-token" seech-mcp
+docker run --rm -i -e SEECH_MCP_TOKEN seech-mcp
 ```
 
 ## Behavior
@@ -141,7 +143,7 @@ Passing `--token` is intentionally rejected with exit code `2`. Command-line arg
 
 ## Security and stdio hygiene
 
-- **Token handling:** the token is read only from `SEECH_MCP_TOKEN`, sent only as the upstream `Authorization: Bearer` header, and never logged or echoed. Error messages and protocol diagnostics are scrubbed of the token before reaching stderr or JSON-RPC responses.
+- **Token handling:** the token is read only from `SEECH_MCP_TOKEN` and must be a valid RFC 6750 Bearer token (letters, digits, `- . _ ~ + / =` only). It is sent only as the upstream `Authorization: Bearer` header and never logged or echoed. Error messages and protocol diagnostics are scrubbed of the token before reaching stderr or JSON-RPC responses.
 - **Error bounds:** upstream error text is capped at 1000 characters before being returned or logged.
 - **Transport:** HTTPS is enforced except for loopback development endpoints. URL userinfo is rejected. Redirects are not followed across origins by the MCP transport.
 - **Timeouts:** each upstream HTTP request gets an independent deadline that covers response headers and body streaming, including slow or hung tool calls.

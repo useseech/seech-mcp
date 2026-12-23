@@ -237,8 +237,11 @@ test("HTTP 401 from upstream fails startup clearly without leaking the token", a
 });
 
 test("reflected token in an HTTP 500 body is redacted in stderr", async (t) => {
-  const secret = "seech_mcp_reflected_500_secret";
-  const raw = await startRawHttp({ status: 500, body: `upstream boom ${secret}` });
+  const secret = "seech_mcp_refl+ect/500=";
+  const raw = await startRawHttp({
+    status: 500,
+    body: `upstream boom ${secret} and ${encodeURIComponent(secret)}`,
+  });
   t.after(() => raw.close());
   const bridge = spawnBridge({
     env: {
@@ -255,8 +258,38 @@ test("reflected token in an HTTP 500 body is redacted in stderr", async (t) => {
   assert.match(bridge.stderr, /HTTP 500/);
   assert.match(bridge.stderr, /\[REDACTED\]/);
   assert.equal(bridge.stderr.includes(secret), false);
+  assert.equal(bridge.stderr.includes(encodeURIComponent(secret)), false);
   assert.equal(raw.requests.length, 1);
   assert.equal(raw.requests[0].authorization, `Bearer ${secret}`);
+});
+
+test("cross-origin redirects are not followed and do not forward the bearer token", async (t) => {
+  const secret = "seech_mcp_redirect_secret_999";
+  const target = await startRawHttp({ status: 200, body: "captured", contentType: "application/json" });
+  t.after(() => target.close());
+  const source = await startRawHttp({
+    status: 307,
+    body: "",
+    headers: { Location: target.endpoint },
+  });
+  t.after(() => source.close());
+  const bridge = spawnBridge({
+    env: {
+      SEECH_MCP_TOKEN: secret,
+      SEECH_MCP_ENDPOINT: source.endpoint,
+      SEECH_MCP_TIMEOUT_MS: "3000",
+    },
+  });
+  t.after(() => bridge.kill());
+
+  const exit = await bridge.exitPromise;
+  assert.deepEqual(exit, { code: 1, signal: null });
+  assert.deepEqual(bridge.stdout, []);
+  assert.match(bridge.stderr, /Redirect to .* not followed/);
+  assert.equal(bridge.stderr.includes(secret), false);
+  assert.equal(source.requests.length, 1);
+  assert.equal(source.requests[0].authorization, `Bearer ${secret}`);
+  assert.equal(target.requests.length, 0, "token-bearing request reached the cross-origin target");
 });
 
 test("hanging upstream hits SEECH_MCP_TIMEOUT_MS and exits cleanly", async (t) => {

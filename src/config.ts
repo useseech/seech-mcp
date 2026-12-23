@@ -31,8 +31,9 @@ export interface ProxyConfig {
 
 /**
  * Reads SEECH_MCP_TOKEN. An unset, empty or whitespace-only value selects the
- * static discovery-only mode. Tokens containing whitespace or control
- * characters are rejected so they cannot break the Authorization header.
+ * static discovery-only mode. The token must be a valid RFC 6750 Bearer token
+ * (b64token characters), which keeps quotes, backslashes, control characters
+ * and whitespace out of the Authorization header and redaction paths.
  */
 export function parseToken(raw: string | undefined): string | undefined {
   if (raw === undefined) {
@@ -42,9 +43,9 @@ export function parseToken(raw: string | undefined): string | undefined {
   if (token === "") {
     return undefined;
   }
-  if (token.length > 8192 || !/^[\x21-\x7e]+$/.test(token)) {
+  if (token.length > 8192 || !/^[A-Za-z0-9\-._~+\/]+=*$/.test(token)) {
     throw new ConfigError(
-      "SEECH_MCP_TOKEN must contain visible ASCII characters without spaces or control characters.",
+      "SEECH_MCP_TOKEN must be a valid Bearer token (letters, digits, and - . _ ~ + / = only).",
     );
   }
   return token;

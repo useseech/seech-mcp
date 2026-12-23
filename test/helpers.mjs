@@ -469,6 +469,7 @@ export async function startRawHttp({
   body = "failure",
   hang = false,
   contentType = "text/plain",
+  headers = {},
 } = {}) {
   const requests = [];
   const sockets = new Set();
@@ -483,7 +484,7 @@ export async function startRawHttp({
     if (hang) {
       return;
     }
-    res.writeHead(status, { "content-type": contentType });
+    res.writeHead(status, { "content-type": contentType, ...headers });
     res.end(body);
   });
   server.on("connection", (socket) => {

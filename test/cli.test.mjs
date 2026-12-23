@@ -86,8 +86,18 @@ test("invalid environment configuration fails fast with exit 2 and no secrets ec
     },
     {
       env: { SEECH_MCP_TOKEN: "line1\nline2_secret" },
-      pattern: /SEECH_MCP_TOKEN must contain visible ASCII/,
+      pattern: /SEECH_MCP_TOKEN must be a valid Bearer token/,
       forbidden: "line2_secret",
+    },
+    {
+      env: { SEECH_MCP_TOKEN: 'seech_mcp_bad"quote_secret' },
+      pattern: /SEECH_MCP_TOKEN must be a valid Bearer token/,
+      forbidden: "quote_secret",
+    },
+    {
+      env: { SEECH_MCP_TOKEN: "seech_mcp_bad\\slash_secret" },
+      pattern: /SEECH_MCP_TOKEN must be a valid Bearer token/,
+      forbidden: "slash_secret",
     },
   ];
 

@@ -146,6 +146,7 @@ test("token redaction covers encoded reflections and error text is capped at MAX
       token.replaceAll("/", "\\\\/"),
       encoded.replaceAll("~", "%7E"),
       encodeURIComponent(encoded),
+      encodeURIComponent(encoded.replaceAll("~", "%7E")),
     ]),
   ];
   const text = variants.map((variant) => `[${variant}]`).join(" | ");
@@ -163,6 +164,49 @@ test("token redaction covers encoded reflections and error text is capped at MAX
   assert.equal(bounded.length, MAX_ERROR_LENGTH);
   assert.match(bounded, /\.\.\. \[truncated\]$/);
 
+  const singleLine = safeErrorMessage(new Error("line1\nline2\u001b[31mred"), token);
+  assert.equal(singleLine.includes("\n"), false);
+  assert.equal(singleLine.includes("\u001b"), false);
+  assert.match(singleLine, /^line1\\nline2\\u001b\[31mred$/);
+
   // An invalid token can still reach stderr redaction before config validation.
   assert.equal(sanitizeText("bad \uD800 token", "\uD800"), "bad [REDACTED] token");
+});
+
+test("structured error data stays valid JSON when the token matches JSON literals", async () => {
+  const { mapUpstreamError } = await import("../dist/proxy.js");
+  const { McpError } = await import("@modelcontextprotocol/sdk/types.js");
+  const config = {
+    token: "2",
+    endpoint: new URL("https://useseech.com/mcp"),
+    timeoutMs: 1000,
+  };
+  const mapped = mapUpstreamError(
+    new McpError(-32000, "failed 2", { count: 2, ok: true, nested: { two: "2" } }),
+    config,
+  );
+  assert.equal(mapped.code, -32000);
+  assert.equal(mapped.message, "failed [REDACTED]");
+  assert.deepEqual(mapped.data, {
+    count: "[REDACTED]",
+    ok: true,
+    nested: { two: "[REDACTED]" },
+  });
+  assert.equal(
+    JSON.stringify({ message: mapped.message, data: mapped.data }).includes("2"),
+    false,
+  );
+
+  for (const [token, value] of [
+    ["true", true],
+    ["null", null],
+    ["1", 1],
+  ]) {
+    const result = mapUpstreamError(
+      new McpError(-32000, "boom", value),
+      { ...config, token },
+    );
+    assert.equal(result.code, -32000);
+    assert.equal(result.data, "[REDACTED]");
+  }
 });

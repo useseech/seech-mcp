@@ -4,7 +4,7 @@ A minimal local `stdio` to Streamable HTTP bridge for the hosted Seech MCP serve
 
 - One small Node.js process, one runtime dependency (`@modelcontextprotocol/sdk`).
 - Speaks MCP over `stdin`/`stdout` to Cline, Claude Desktop, Cursor, Codex, or any other stdio MCP client.
-- Forwards `initialize`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`, and `logging/setLevel` to Seech over Streamable HTTP.
+- Forwards `initialize`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read`, and `logging/setLevel` to Seech over Streamable HTTP. Upstream server notifications are relayed to the stdio client, and local request cancellations are forwarded upstream.
 - Starts without a token so catalog inspectors such as Glama and Docker smoke checks can read the real tool and resource discovery surface.
 - Contains no Seech server code, database code, Discord code, Notion code, or bundled secrets.
 
@@ -143,8 +143,8 @@ Passing `--token` is intentionally rejected with exit code `2`. Command-line arg
 
 ## Security and stdio hygiene
 
-- **Token handling:** the token is read only from `SEECH_MCP_TOKEN` and must be a valid RFC 6750 Bearer token (letters, digits, `- . _ ~ + / =` only). It is sent only as the upstream `Authorization: Bearer` header and never logged or echoed. Error messages and protocol diagnostics are scrubbed of the token before reaching stderr or JSON-RPC responses.
-- **Error bounds:** upstream error text is capped at 1000 characters before being returned or logged.
+- **Token handling:** the token is read only from `SEECH_MCP_TOKEN` and must be a valid RFC 6750 Bearer token (letters, digits, `- . _ ~ + / =` only). It is sent only as the upstream `Authorization: Bearer` header and never logged or echoed. Error messages and protocol diagnostics are scrubbed of the token, including literal, case-changed, JSON-escaped slash, URL/form percent-encoded, and double-encoded reflections, before reaching stderr or JSON-RPC responses.
+- **Error bounds:** upstream error text is capped at 1000 characters and converted to a single line with control characters escaped before being returned or logged.
 - **Transport:** HTTPS is enforced except for loopback development endpoints. URL userinfo is rejected. Redirects are not followed across origins by the MCP transport.
 - **Timeouts:** each upstream HTTP request gets an independent deadline that covers response headers and body streaming, including slow or hung tool calls.
 - **stdout is JSON-RPC only:** during stdio operation, every stdout line is an MCP JSON-RPC message. Logs, protocol parse errors, and startup failures go to stderr. Malformed stdin JSON is reported to stderr and does not terminate the bridge.

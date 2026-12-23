@@ -4,12 +4,12 @@ import process from "node:process";
 import { CLI_VERSION, ConfigError, ENV_TOKEN, loadConfig } from "./config.js";
 import { CliError, HELP_TEXT, parseCliArgs } from "./cli-args.js";
 import type { StartedProxy } from "./proxy.js";
-import { errorName, safeErrorMessage, sanitizeText } from "./redact.js";
+import { errorName, safeErrorMessage, sanitizeText, toSingleLine } from "./redact.js";
 
 let activeToken: string | undefined;
 
 function writeStderr(line: string): void {
-  process.stderr.write(`${sanitizeText(line, activeToken)}\n`);
+  process.stderr.write(`${toSingleLine(sanitizeText(line, activeToken))}\n`);
 }
 
 function failureLine(error: unknown, prefix: string): string {

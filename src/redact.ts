@@ -1,5 +1,24 @@
 import { RequestTimeoutError } from "./config.js";
 
+const CONTROL_CHARACTERS =
+  /[\u0000-\u001F\u007F-\u009F\u2028\u2029\u202A-\u202E\u2066-\u2069]/g;
+
+/** Escapes control characters so diagnostics cannot forge extra log lines or terminal escapes. */
+export function toSingleLine(text: string): string {
+  return text.replace(CONTROL_CHARACTERS, (char) => {
+    switch (char) {
+      case "\n":
+        return "\\n";
+      case "\r":
+        return "\\r";
+      case "\t":
+        return "\\t";
+      default:
+        return `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`;
+    }
+  });
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -23,9 +42,12 @@ export function sanitizeText(text: string, token: string | undefined): string {
   }
   if (encodedOnce !== undefined) {
     const encodedTwice = encodeURIComponent(encodedOnce);
+    const formEncodedOnce = encodedOnce.replaceAll("~", "%7E");
+    const formEncodedTwice = encodeURIComponent(formEncodedOnce);
     variants.add(encodedOnce);
     variants.add(encodedTwice);
-    variants.add(encodedOnce.replaceAll("~", "%7E"));
+    variants.add(formEncodedOnce);
+    variants.add(formEncodedTwice);
     variants.add(encodedTwice.replaceAll("~", "%7E"));
   }
   if (token.includes("/")) {
@@ -49,7 +71,7 @@ export function errorName(error: unknown): string {
 /** A compact, single-line error message with no request or environment dump. */
 export function rawErrorMessage(error: unknown): string {
   if (error instanceof RequestTimeoutError) {
-    return error.message;
+    return toSingleLine(error.message);
   }
   if (error instanceof Error) {
     const cause = (error as Error & { cause?: unknown }).cause;
@@ -58,14 +80,18 @@ export function rawErrorMessage(error: unknown): string {
         ? String((cause as { code?: unknown }).code ?? "")
         : "";
     if (error.message !== "" && causeCode !== "") {
-      return `${error.message} (${causeCode})`;
+      return toSingleLine(`${error.message} (${causeCode})`);
     }
     if (error.message !== "") {
-      return error.message;
+      return toSingleLine(error.message);
     }
-    return error.name;
+    return toSingleLine(error.name);
   }
-  return String(error);
+  try {
+    return toSingleLine(String(error));
+  } catch {
+    return "Unknown error";
+  }
 }
 
 export const MAX_ERROR_LENGTH = 1000;

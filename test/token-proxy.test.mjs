@@ -259,7 +259,7 @@ test("reflected token in an HTTP 500 body is redacted in stderr", async (t) => {
   const secret = "seech_mcp_refl+ect/500=";
   const raw = await startRawHttp({
     status: 500,
-    body: `upstream boom ${secret} and ${encodeURIComponent(secret)}`,
+    body: `upstream boom ${secret} and ${encodeURIComponent(secret)}\nsecond line \u001b[31mred`,
   });
   t.after(() => raw.close());
   const bridge = spawnBridge({
@@ -276,8 +276,11 @@ test("reflected token in an HTTP 500 body is redacted in stderr", async (t) => {
   assert.deepEqual(bridge.stdout, []);
   assert.match(bridge.stderr, /HTTP 500/);
   assert.match(bridge.stderr, /\[REDACTED\]/);
+  assert.match(bridge.stderr, /\\nsecond line \\u001b\[31mred/);
   assert.equal(bridge.stderr.includes(secret), false);
   assert.equal(bridge.stderr.includes(encodeURIComponent(secret)), false);
+  assert.equal(bridge.stderr.includes("\u001b"), false);
+  assert.equal(bridge.stderr.trimEnd().split("\n").length, 1);
   assert.equal(raw.requests.length, 1);
   assert.equal(raw.requests[0].authorization, `Bearer ${secret}`);
 });
@@ -558,4 +561,218 @@ test("startup failures after the upstream handshake close the remote connection 
   assert.deepEqual(bridge.stdout, []);
   assert.match(bridge.stderr, /startup failed: Server does not support tools/);
   assert.equal(bridge.stderr.includes(secret), false);
+});
+
+async function listen(server) {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    throw new Error("test server did not bind a TCP port");
+  }
+  return address.port;
+}
+
+test("upstream server notifications are relayed after local initialization", async (t) => {
+  const secret = "seech_mcp_notify_secret";
+  const sockets = new Set();
+  const requests = [];
+  let sse;
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const rawBody = Buffer.concat(chunks).toString("utf8");
+    let body;
+    try {
+      body = rawBody === "" ? undefined : JSON.parse(rawBody);
+    } catch {
+      body = undefined;
+    }
+    requests.push({ method: req.method, authorization: req.headers.authorization, body });
+    if (req.headers.authorization !== `Bearer ${secret}`) {
+      res.writeHead(401, { "content-type": "text/plain" });
+      res.end("bad token");
+      return;
+    }
+    if (req.method === "GET") {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+      res.flushHeaders();
+      sse = res;
+      return;
+    }
+    if (body?.method === "initialize") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            protocolVersion: "2025-06-18",
+            capabilities: { logging: {}, resources: { listChanged: true }, tools: { listChanged: true } },
+            serverInfo: { name: "notify-upstream", version: "1.0.0" },
+          },
+        }),
+      );
+      return;
+    }
+    res.writeHead(202);
+    res.end();
+  });
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+  });
+  const port = await listen(server);
+  t.after(async () => {
+    for (const socket of sockets) socket.destroy();
+    server.close();
+    await Promise.race([once(server, "close"), new Promise((resolve) => setTimeout(resolve, 300))]);
+  });
+
+  const bridge = spawnBridge({
+    env: {
+      SEECH_MCP_TOKEN: secret,
+      SEECH_MCP_ENDPOINT: `http://127.0.0.1:${port}/mcp`,
+      SEECH_MCP_TIMEOUT_MS: "3000",
+    },
+  });
+  t.after(() => bridge.kill());
+
+  await waitFor(() => sse);
+  assert.equal(requests.find((entry) => entry.method === "GET")?.authorization, `Bearer ${secret}`);
+
+  sse.write(
+    `event: message\ndata: ${JSON.stringify({
+      jsonrpc: "2.0",
+      method: "notifications/tools/list_changed",
+    })}\n\n`,
+  );
+  sse.write(
+    `event: message\ndata: ${JSON.stringify({
+      jsonrpc: "2.0",
+      method: "notifications/message",
+      params: { level: "info", data: "hello from upstream" },
+    })}\n\n`,
+  );
+  // Notifications that arrive before the local client initializes are queued
+  // and delivered after notifications/initialized.
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  await bridge.initialize();
+
+  await waitFor(
+    () =>
+      bridge.rawResponses.some((message) => message.method === "notifications/tools/list_changed") &&
+      bridge.rawResponses.some((message) => message.method === "notifications/message"),
+  );
+  const notifications = bridge.rawResponses.filter((message) => typeof message.method === "string");
+  assert.deepEqual(
+    notifications.map((message) => message.method),
+    ["notifications/tools/list_changed", "notifications/message"],
+  );
+  assert.deepEqual(notifications[0], {
+    jsonrpc: "2.0",
+    method: "notifications/tools/list_changed",
+  });
+  assert.deepEqual(notifications[1], {
+    jsonrpc: "2.0",
+    method: "notifications/message",
+    params: { level: "info", data: "hello from upstream" },
+  });
+
+  const exit = await bridge.closeInput();
+  assert.deepEqual(exit, { code: 0, signal: null });
+  assert.deepEqual(bridge.invalidStdout, []);
+  assert.equal(bridge.stderr, "");
+  assert.equal(bridge.stdout.join("\n").includes(secret), false);
+});
+
+test("local request cancellation is forwarded to the upstream server", async (t) => {
+  const secret = "seech_mcp_cancel_secret";
+  const sockets = new Set();
+  const requests = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const rawBody = Buffer.concat(chunks).toString("utf8");
+    let body;
+    try {
+      body = rawBody === "" ? undefined : JSON.parse(rawBody);
+    } catch {
+      body = undefined;
+    }
+    requests.push({ method: req.method, authorization: req.headers.authorization, body });
+    if (req.method === "GET") {
+      res.writeHead(405);
+      res.end();
+      return;
+    }
+    if (body?.method === "initialize") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            protocolVersion: "2025-06-18",
+            capabilities: { logging: {}, resources: {}, tools: {} },
+            serverInfo: { name: "cancel-upstream", version: "1.0.0" },
+          },
+        }),
+      );
+      return;
+    }
+    if (body?.method === "tools/call") {
+      return; // Hang until cancelled or torn down.
+    }
+    res.writeHead(202);
+    res.end();
+  });
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+  });
+  const port = await listen(server);
+  t.after(async () => {
+    for (const socket of sockets) socket.destroy();
+    server.close();
+    await Promise.race([once(server, "close"), new Promise((resolve) => setTimeout(resolve, 300))]);
+  });
+
+  const bridge = spawnBridge({
+    env: {
+      SEECH_MCP_TOKEN: secret,
+      SEECH_MCP_ENDPOINT: `http://127.0.0.1:${port}/mcp`,
+      SEECH_MCP_TIMEOUT_MS: "4000",
+    },
+  });
+  t.after(() => bridge.kill());
+
+  await bridge.initialize();
+  const pending = bridge
+    .request("tools/call", { name: "slow", arguments: {} }, { id: 77, timeoutMs: 5000 })
+    .catch((error) => ({ error: error.message }));
+  await waitFor(() =>
+    requests.some((entry) => entry.body?.method === "tools/call"),
+  );
+
+  bridge.notify("notifications/cancelled", { requestId: 77, reason: "user cancelled" });
+  await waitFor(() =>
+    requests.some((entry) => entry.body?.method === "notifications/cancelled"),
+  );
+  const cancelled = requests.find((entry) => entry.body?.method === "notifications/cancelled");
+  assert.equal(cancelled.authorization, `Bearer ${secret}`);
+  assert.equal(cancelled.body.params.requestId, 1);
+  assert.equal(cancelled.body.params.reason, "user cancelled");
+  assert.equal(
+    bridge.rawResponses.some((message) => message.id === 77),
+    false,
+    "a cancelled request must not receive a response",
+  );
+
+  const exit = await bridge.closeInput();
+  assert.deepEqual(exit, { code: 0, signal: null });
+  await pending;
+  assert.deepEqual(bridge.invalidStdout, []);
+  assert.equal(bridge.stderr, "");
+  assert.equal(bridge.stdout.join("\n").includes(secret), false);
 });

@@ -15,6 +15,7 @@ import {
   ReadResourceRequestSchema,
   SetLevelRequestSchema,
   type Implementation,
+  type Notification,
   type ServerCapabilities,
 } from "@modelcontextprotocol/sdk/types.js";
 
@@ -86,6 +87,30 @@ function stripMcpErrorPrefix(message: string, code: number): string {
   return message.startsWith(prefix) ? message.slice(prefix.length) : message;
 }
 
+function sanitizeJsonValue(value: unknown, token: string): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeJsonValue(item, token));
+  }
+  if (value !== null && typeof value === "object") {
+    const safe: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) {
+      Object.defineProperty(safe, sanitizeText(key, token), {
+        value: sanitizeJsonValue(item, token),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
+    return safe;
+  }
+  const raw = String(value);
+  const scrubbed = sanitizeText(raw, token);
+  if (scrubbed !== raw) {
+    return scrubbed;
+  }
+  return value;
+}
+
 /**
  * Keeps structured JSON-RPC error data while scrubbing the token from every
  * serialized key and value. Non-JSON data is dropped instead of risking a leak.
@@ -102,7 +127,7 @@ function sanitizeErrorData(data: unknown, token: string | undefined): unknown {
     if (serialized === undefined) {
       return undefined;
     }
-    return JSON.parse(sanitizeText(serialized, token)) as unknown;
+    return sanitizeJsonValue(JSON.parse(serialized), token);
   } catch {
     return undefined;
   }
@@ -242,35 +267,39 @@ function registerStaticHandlers(server: Server): void {
 }
 
 function registerProxyHandlers(server: Server, remote: Client, config: ProxyConfig): void {
-  const requestOptions = { timeout: config.timeoutMs };
+  const optionsFor = (signal: AbortSignal) => ({ timeout: config.timeoutMs, signal });
 
-  server.setRequestHandler(ListToolsRequestSchema, async (request) =>
-    withUpstreamErrors(config, () => remote.listTools(request.params, requestOptions)),
+  server.setRequestHandler(ListToolsRequestSchema, async (request, extra) =>
+    withUpstreamErrors(config, () => remote.listTools(request.params, optionsFor(extra.signal))),
   );
 
-  server.setRequestHandler(CallToolRequestSchema, async (request) =>
+  server.setRequestHandler(CallToolRequestSchema, async (request, extra) =>
     withUpstreamErrors(config, () =>
-      remote.callTool(request.params, undefined, requestOptions),
+      remote.callTool(request.params, undefined, optionsFor(extra.signal)),
     ),
   );
 
-  server.setRequestHandler(ListResourcesRequestSchema, async (request) =>
-    withUpstreamErrors(config, () => remote.listResources(request.params, requestOptions)),
-  );
-
-  server.setRequestHandler(ListResourceTemplatesRequestSchema, async (request) =>
+  server.setRequestHandler(ListResourcesRequestSchema, async (request, extra) =>
     withUpstreamErrors(config, () =>
-      remote.listResourceTemplates(request.params, requestOptions),
+      remote.listResources(request.params, optionsFor(extra.signal)),
     ),
   );
 
-  server.setRequestHandler(ReadResourceRequestSchema, async (request) =>
-    withUpstreamErrors(config, () => remote.readResource(request.params, requestOptions)),
+  server.setRequestHandler(ListResourceTemplatesRequestSchema, async (request, extra) =>
+    withUpstreamErrors(config, () =>
+      remote.listResourceTemplates(request.params, optionsFor(extra.signal)),
+    ),
   );
 
-  server.setRequestHandler(SetLevelRequestSchema, async (request) =>
+  server.setRequestHandler(ReadResourceRequestSchema, async (request, extra) =>
     withUpstreamErrors(config, () =>
-      remote.setLoggingLevel(request.params.level, requestOptions),
+      remote.readResource(request.params, optionsFor(extra.signal)),
+    ),
+  );
+
+  server.setRequestHandler(SetLevelRequestSchema, async (request, extra) =>
+    withUpstreamErrors(config, () =>
+      remote.setLoggingLevel(request.params.level, optionsFor(extra.signal)),
     ),
   );
 }
@@ -321,22 +350,59 @@ export async function startStdioProxy(
   let server: Server | undefined;
 
   try {
-    server = buildServer(config, remote);
+    const activeServer = buildServer(config, remote);
+    server = activeServer;
+    const pendingNotifications: Notification[] = [];
+    const maxPendingNotifications = 256;
+    let relayChain: Promise<void> = Promise.resolve();
+    let relayReady = remote === undefined;
+
+    const enqueueNotification = (notification: Notification): void => {
+      const outbound: Notification = {
+        method: notification.method,
+        ...(notification.params !== undefined ? { params: notification.params } : {}),
+      };
+      relayChain = relayChain
+        .then(async () => {
+          await activeServer.notification(outbound);
+        })
+        .catch(() => {
+          // The local client went away or the notification is not supported.
+        });
+    };
 
     if (remote) {
-      registerProxyHandlers(server, remote.client, config);
+      remote.client.fallbackNotificationHandler = async (notification) => {
+        if (!relayReady) {
+          if (pendingNotifications.length >= maxPendingNotifications) {
+            pendingNotifications.shift();
+          }
+          pendingNotifications.push(notification);
+          return;
+        }
+        enqueueNotification(notification);
+      };
+      activeServer.oninitialized = () => {
+        if (relayReady) {
+          return;
+        }
+        relayReady = true;
+        for (const notification of pendingNotifications.splice(0)) {
+          enqueueNotification(notification);
+        }
+      };
+      registerProxyHandlers(activeServer, remote.client, config);
     } else {
-      registerStaticHandlers(server);
+      registerStaticHandlers(activeServer);
     }
 
-    server.onerror = (error) => {
+    activeServer.onerror = (error) => {
       options.onProtocolError?.(error);
     };
 
     const transport = new StdioServerTransport();
-    await server.connect(transport);
+    await activeServer.connect(transport);
 
-    const activeServer = server;
     let closed = false;
     const close = async (): Promise<void> => {
       if (closed) {

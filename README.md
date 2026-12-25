@@ -8,6 +8,10 @@ A minimal local `stdio` to Streamable HTTP bridge for the hosted Seech MCP serve
 - Starts without a token so catalog inspectors such as Glama and Docker smoke checks can read the real tool and resource discovery surface.
 - Contains no Seech server code, database code, Discord code, Notion code, or bundled secrets.
 
+## Glama listing
+
+Browse the server's tools and quality score on [Glama](https://glama.ai/mcp/servers/useseech/seech-mcp), or test it online with [MCP Inspector](https://glama.ai/mcp/inspector).
+
 ## Quick start
 
 Generate a read-only token with `/mcp connect` in your Seech workspace at [useseech.com](https://useseech.com/), then add the bridge to your MCP client.
